@@ -1,0 +1,8 @@
+# Generated at runtime on the computers
+arm6_config.lua
+log.txt
+log.old
+paths/
+
+# macOS
+.DS_Store

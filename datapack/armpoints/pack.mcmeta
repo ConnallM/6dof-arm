@@ -1,0 +1,6 @@
+{
+  "pack": {
+    "pack_format": 48,
+    "description": "6DOF arm demo markers: arm:square/circle/axes/pickplace/place(test) + _clear; arm:clear_all"
+  }
+}
