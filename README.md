@@ -39,6 +39,14 @@ Minecraft **1.21.1 / NeoForge** with:
 | [Create: Aeronautics](https://modrinth.com/mod/create-aeronautics) (bundled 1.3.0) | swivel bearings; arm segments become physics sub-levels |
 | Sable | the sub-level physics system Aeronautics builds on |
 | cc_sable | CC integration for Sable/Aeronautics |
+| Copycats+ (3.0.4) | the arm's shell — panels, slabs, stairs and bytes shape the casing around each joint |
+| Create Deco (2.1.3) | brass sheet metal, used in the same shell |
+
+The last two are cosmetic: they're what the reference arm's bodywork is made
+of, so the schematic won't print without them, but nothing in the kinematics
+or the code depends on them. Building by hand, substitute any blocks you like
+for the shell — just keep the joint clusters and the shaft runs between them
+as they are.
 
 You also need a CC **GPS constellation** covering the arm's airspace — the
 calibration step reads every joint computer's position via `gps.locate`.
