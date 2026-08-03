@@ -45,6 +45,7 @@ One computer per role; copy files from `src/`:
 | master terminal | `src/master/*` | needs a wireless modem; speaker optional (countdowns, dings, the dance's beat) |
 | each of the 6 joints | `src/joint/joint.lua` + `startup.lua` | set `MY_JOINT` (1 = base yaw … 6 = tool roll); needs wireless modem, sequenced gearshift, swivel bearing, RSC adjacent (auto-detected) |
 | end effector | `src/ee/startup.lua` | rides at the tool tip; GPS reference for calibration, announces as "joint 0", optionally drives a docking connector |
+| ship docking beacon (optional) | `src/ship/startup.lua` | one computer + one docking connector anywhere on a ship; broadcasts the connector's position **and facing** for `ik6`'s `follow` — set `CONNECTOR_OFFSET`, `CONNECTOR_FACING`, `DOCK_SIDE` at the top |
 
 Easiest install routes: drop the files into
 `saves/<world>/computercraft/computer/<id>/` on disk, or `wget` the raw
@@ -79,8 +80,8 @@ arms (or an unrelated 3DOF sibling on `ik_*`) can share the airwaves.
   `x y z tilt az roll` (full pose; tilt 0 = tool up, 90 = horizontal,
   180 = straight down; az 0 faces -Z, +90 faces -X), `orient` (re-aim, tip
   stays put), `fk`, `j<n> <deg>`, `home`, `elbow high|low`,
-  `load <path> [secs]`, `check` (FK vs EE GPS ground truth), `reset`,
-  `recalibrate`.
+  `load <path> [secs]`, `follow <id> [gap]` (dock with a ship — see below),
+  `check` (FK vs EE GPS ground truth), `reset`, `recalibrate`.
 - **`forward6`** — raw joint jogging; the commissioning tool.
 - **`demo`** — showcase patterns, all point-to-point synchronized moves (the
   arm's strength): `square`, `circle` (12-point ring), `axes` (the 6DOF
@@ -90,6 +91,45 @@ arms (or an unrelated 3DOF sibling on `ik_*`) can share the airwaves.
   limits), `testall`. Add `loop` to any pattern to repeat until Enter.
 - **`circle6` / `line6`** — path-file generators for `ik6`'s `load`.
 - **`reboot6` / `reboot_one <id>` / `sync_check`** — fleet utilities.
+
+## Docking with a ship
+
+The 3DOF sibling arm needed a whole aiming rig on the ship — a turret brain, a
+2-axis gimbal and two GPS reference computers — because that arm could only
+place its end effector, not aim it. The 6DOF arm aims its own tool, so the
+ship side is just **one computer and one docking connector in any fixed spot**
+(`src/ship/startup.lua`):
+
+- The beacon reads its own GPS and the ship's orientation quaternion (the
+  cc_sable `sublevel` API) and broadcasts the connector's block-center world
+  position + outward facing as `ik6_track` at 10 Hz. **Set the facing once**:
+  press Enter in the beacon's terminal. If the arm aims at the wrong **side**
+  of the ship, type `yaw` to turn the stored facing a quarter turn (repeat
+  until it lines up — no measuring, and it then holds at every attitude);
+  otherwise name the direction the connector points — a compass word
+  (`north`/`south`/`east`/`west`/`up`/`down`) or `x y z`. This works whether or not the pose API tracks attitude
+  (persists in `dock_cal.dat`); bare Enter instead captures by holding the
+  connector straight down (needs a rotation-tracking ship). If a rotated ship
+  aims mirrored, set `CONJUGATE = true`.
+- On the master, `follow <beacon id>` tracks the beacon: every update solves a
+  full 6DOF pose with the tool axis anti-parallel to the connector normal
+  (roll is free — the solver picks the reachable roll with the least wrist
+  travel and sticks to it). Within ~1 block of mating distance both
+  connectors are armed (`ik6_dock` → redstone); once either side reports
+  engagement (`ik6_docked`) the arm stops tracking, holds the dock 5 s, and
+  releases. Any `home` also disarms the connectors first, so homing never
+  drags a docked ship. `Enter` stops the follow at any time.
+- With `gap 0` the two connector blocks converge to centers 2 apart (faces 1
+  apart — the engaged spacing; the two computers end up exactly 4 apart when
+  each sits 1 block behind its connector). `gap` adds/removes blocks from
+  that spacing: `follow 65 1` stops one block further out, `follow 65 -1`
+  presses in.
+- Out-of-reach targets aren't ignored: the arm reaches toward the ship along
+  the shoulder→target line with the connector already aligned, and the
+  terminal prints how many blocks short it is — steer the ship until it locks
+  on. The reachable bubble is real, though: the wrist (24 blocks behind the
+  connector target, opposite its facing) must land 8–32 blocks from the
+  shoulder.
 
 ### Demo markers
 

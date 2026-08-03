@@ -1,7 +1,7 @@
 # 6DOF Arm — Hardware, Mods & Construction Notes
 
-Reference for how the physical arm is built and how the mods/peripherals
-interact. Code lives in `src/`. Mark anything unverified.
+Living reference for how the physical arm is built and how the mods/peripherals
+interact. Code lives beside this file (computer 57). Mark anything unverified.
 
 _Last updated: 2026-07-18._
 
@@ -115,8 +115,9 @@ Two independent booleans correct mounting/gearing handedness:
 
 ## 4. Communication (rednet, `ik6_*` protocols)
 
-Master (57) ↔ joints (58-62,64) ↔ EE (63) over wireless modems. `ik6_*` prefix so
-the separate 3DOF arm (`ik_*`, terminal 42) is unaffected.
+Master (57) ↔ joints (58-62,64) ↔ EE (63) ↔ ship beacon (65) over wireless
+modems. `ik6_*` prefix so the separate 3DOF arm (`ik_*`, terminal 42) is
+unaffected.
 
 - `ik6_arm` — move command `{joint, angle, duration, max_rpm}`. Joint computes its
   own integer RPM = round(delta/duration/6) clamped [1, max_rpm] so all joints
@@ -125,6 +126,14 @@ the separate 3DOF arm (`ik_*`, terminal 42) is unaffected.
 - `ik6_done` — joint finished its move (angle reported back).
 - `ik6_reboot` — force-reboot a joint (clears a hung gearshift wait).
 - `ik6_locate` — GPS position (calibration / `check`).
+- `ik6_track` — ship beacon @10Hz: `{id, x,y,z, dx,dy,dz}` = docking connector
+  block center + outward facing in world coords (beacon GPS + cc_sable
+  `sublevel` quaternion `{a,v={x,y,z}}`; facing set in-game by
+  naming the world direction the connector points). Consumed by ik6's `follow`.
+- `ik6_dock` — `{state="arm"|"disarm"}` from the master; both the EE (63) and
+  the beacon (65) power their docking connectors via redstone while armed.
+- `ik6_docked` — engagement report (`getConnectedName() ~= ""`) from either
+  side; triggers follow's tow-home.
 
 CC gotcha: `sleep()` discards non-timer events, so `ik6_done` broadcast during a
 master `sleep()` is lost. Joints catch commands mid-move because they run a

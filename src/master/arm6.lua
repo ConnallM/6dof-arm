@@ -377,6 +377,140 @@ function M.selfCollides(j)
     return false
 end
 
+-- Interpolated joint-space slew from pose a to b stays self-collision-free
+-- and keeps the tool above `floor` (world y). Same 25-sample interpolation as
+-- slewFloor (all joints share one duration and take the shortest angular
+-- path, like moveTo + rotateTo really do).
+function M.slewClean(a, b, floor)
+    for k = 0, 24 do
+        local t = k / 24
+        local j = {}
+        for i = 1, 6 do j[i] = a[i] + M.norm180(b[i] - a[i]) * t end
+        local tip, wc = M.fk(j)
+        if math.min(tip.y, wc.y) < floor then return false end
+        if M.selfCollides(j) then return false end
+    end
+    return true
+end
+
+-- ---------- docking ----------
+
+-- Pose that mates the tool's docking connector with a ship connector whose
+-- BLOCK CENTER is world point `face` and whose outward normal is `dir`
+-- (unit): the arm's connector block center lands DOCK_SPACING+gap along dir
+-- from it with the tool axis anti-parallel to dir, so the two connector
+-- faces look straight at each other. DOCK_SPACING=2 puts the two 1-block
+-- connectors face-to-face across a 1-block engagement gap -- on the
+-- reference builds (each computer 1 block behind its connector) a converged
+-- dock puts the EE computer and the ship computer exactly 4 apart. The demo
+-- standoff (kinematic L3 minus the physical COLLIDE_L3 tool) deliberately
+-- keeps the tool AWAY from targets and must be cancelled here, not applied
+-- -- docking wants contact. Roll is free -- the connector mates at any spin
+-- -- so search a coarse ring, scoring by least joint travel from here with a
+-- stickiness bonus for opts.lastRoll (continuity while tracking a moving
+-- ship). Out-of-reach, limit-violating and self-colliding candidates are
+-- rejected outright (a "pointing at it fully extended" solve is useless for
+-- docking).
+-- opts: gap (blocks, default 0), lastRoll (deg), elbow, curJ (as solve6),
+-- reach (when the target is outside the reachable shell, don't fail -- pull
+-- the wrist target onto the shell along the shoulder->target line, tool
+-- still aligned, so the arm visibly REACHES TOWARD the ship the way the
+-- 3DOF's point-at-it-fully-extended solve did; the operator steers the ship
+-- until the arm locks on).
+-- Returns j, roll, shortBy   or nil, err.
+-- shortBy: nil for a true dock pose; >0 = reaching, that many blocks short;
+-- <0 = ship too close, backed off that many blocks.
+M.DOCK_SPACING = 2   -- engaged connector block centers, along dir
+M.DOCK_J5_MAX  = 140  -- wrist box limit while DOCKING (measured hard-touch;
+                      -- normal LIMITS[5]=134 is a safety margin selfCollides
+                      -- makes unnecessary for the deliberate dock approach)
+
+-- Limits check for dock poses: normal box limits, except the wrist gets the
+-- wider DOCK_J5_MAX (selfCollides remains the real collision guard). Sparse j.
+function M.dockLimitsOK(j)
+    for i = 1, 6 do
+        if j[i] then
+            local lo, hi = M.LIMITS[i][1], M.LIMITS[i][2]
+            if i == 5 then lo, hi = -M.DOCK_J5_MAX, M.DOCK_J5_MAX end
+            if j[i] < lo or j[i] > hi then return false end
+        end
+    end
+    return true
+end
+
+function M.dockPose(face, dir, opts)
+    opts = opts or {}
+    local gap = opts.gap or 0
+    local lastRoll = opts.lastRoll or 0
+    local cur = opts.curJ or M.cur
+    local u = {x = -dir.x, y = -dir.y, z = -dir.z}
+    local tilt, az = M.tiltAzOf(u)
+    -- Kinematic tip target: physical connector center at DOCK_SPACING+gap
+    -- along dir, plus the kinematic-vs-physical tool difference back OUT
+    -- along the tool axis (= -dir), because solve6 places the L3 tip.
+    local off = M.DOCK_SPACING + gap - (M.L3 - M.COLLIDE_L3)
+    local p = {x = face.x + off*dir.x, y = face.y + off*dir.y, z = face.z + off*dir.z}
+    -- The wrist center is roll-independent (p minus L3 along the tool axis),
+    -- so reach can be judged once, up front -- and with a USEFUL distance:
+    -- "out of reach" told the operator nothing about how far to move the ship.
+    local sy = M.BASE.y + M.BASE_H
+    local wdx = (p.x - M.L3*u.x) - M.BASE.x
+    local wdy = (p.y - M.L3*u.y) - sy
+    local wdz = (p.z - M.L3*u.z) - M.BASE.z
+    local wd = math.sqrt(wdx*wdx + wdy*wdy + wdz*wdz)
+    local maxR, minR = M.L1 + M.L2, math.abs(M.L1 - M.L2)
+    local shortBy = nil
+    if wd > maxR + 0.001 then
+        if not opts.reach then
+            return nil, string.format("out of reach by %.1f blocks (bring the connector closer)",
+                wd - maxR)
+        end
+        shortBy = wd - maxR
+    elseif wd <= minR + 0.001 then
+        if not opts.reach or wd < 0.5 then
+            return nil, string.format("%.1f blocks inside the shoulder dead zone (back the ship off)",
+                minR - wd)
+        end
+        shortBy = -(minR - wd)
+    end
+    if shortBy then
+        -- Clamp the wrist target onto the reach shell, keep the orientation.
+        local f = (shortBy > 0 and (maxR - 0.05) or (minR + 0.05)) / wd
+        p = {x = M.BASE.x + wdx*f + M.L3*u.x,
+             y = sy       + wdy*f + M.L3*u.y,
+             z = M.BASE.z + wdz*f + M.L3*u.z}
+    end
+    local bestJ, bestRoll, bestScore, firstErr
+    for _, dr in ipairs({0, 45, -45, 90, -90, 135, -135, 180}) do
+        local roll = M.norm180(lastRoll + dr)
+        local j, warn = M.solve6(p, tilt, az, roll, opts)
+        if j and warn then
+            j = nil                       -- fully-extended point-at is not a dock
+            warn = "out of reach"
+        end
+        -- Docking may need the wrist past the CONSERVATIVE box limit (134)
+        -- toward the measured hard-touch (140) -- e.g. a tilted ship whose
+        -- exact dock pose lands J5 at ~136, 2 deg over 134, which stranded
+        -- the arm 1.7 blocks out, aligned, unable to commit (2026-07-19).
+        -- selfCollides (coupling-aware) is the REAL guard and stays strict;
+        -- only J5's coarse box is relaxed to DOCK_J5_MAX here.
+        if j and not M.dockLimitsOK(j) then j = nil; warn = "joint limits" end
+        if j and M.selfCollides(j) then j = nil; warn = "self-collision" end
+        if j then
+            local travel = 0
+            for i = 1, 6 do travel = math.max(travel, M.absDelta(cur[i], j[i])) end
+            local score = travel + (dr == 0 and 0 or 15)
+            if not bestJ or score < bestScore then
+                bestJ, bestRoll, bestScore = j, roll, score
+            end
+        elseif not firstErr then
+            firstErr = warn
+        end
+    end
+    if not bestJ then return nil, firstErr or "no reachable dock pose" end
+    return bestJ, bestRoll, shortBy
+end
+
 -- ---------- peripherals ----------
 
 function M.openModem()
@@ -681,7 +815,16 @@ end
 --   3. raise the arm with the wrist still folded, unfold at the top -- clears
 --      by construction (the wrist center ends L1+L2 above the shoulder);
 --      needed from swept-into aim poses where 1 plows and 2 dips mid-slew.
-function M.goHome()
+-- opts.rpm caps every home sub-move's speed (used by follow's tow-home so the
+-- arm doesn't yank a docked ship); default is the normal BASE_RPM behavior.
+function M.goHome(opts)
+    local mvOpts = (opts and opts.rpm) and {rpm = opts.rpm} or nil
+    -- Release any docking connector BEFORE moving, so home never drags a
+    -- docked ship. Harmless when nothing is docked; the brief pause lets the
+    -- connector physically disengage before the arm starts to slew.
+    rednet.broadcast({state = "disarm"}, M.P_DOCK)
+    M.log("HOME predisarm")
+    sleep(0.3)
     M.syncAngles()
     local c = {M.cur[1], M.cur[2], M.cur[3], M.cur[4], M.cur[5], M.cur[6]}
     local home = {0, 0, 0, 0, 0, 0}
@@ -696,7 +839,7 @@ function M.goHome()
     local function homeMove(target)
         local before = {}
         for i = 1, 6 do before[i] = M.cur[i] end
-        M.moveTo(target)
+        M.moveTo(target, mvOpts)
         moveNum = moveNum + 1
         local parts = {}
         for i = 1, 6 do

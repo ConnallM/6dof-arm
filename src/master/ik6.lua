@@ -31,6 +31,7 @@ local function help()
     print("  fk                   show current tip pose")
     print("  elbow high|low       elbow branch (now: " .. elbow .. ")")
     print("  load <name> [secs]   run path file from paths/")
+    print("  follow <id> [gap]    track + dock a ship beacon (Enter stops)")
     print("  zero | home | reset | check | recalibrate | help")
 end
 
@@ -105,6 +106,213 @@ local function runPath(name, stepInterval)
     if stepInterval then sleep(stepInterval + 0.5) end
     arm.chime()
     print(string.format("Path complete.%s", skipped > 0 and (" (" .. skipped .. " skipped)") or ""))
+end
+
+-- ---------------------------------------------------------------------------
+-- Follow/dock: continuously track a ship-side docking beacon (src/ship
+-- startup.lua on any ship computer) and mate the tool's connector with the
+-- ship's. The 3DOF arm needed a 2-axis gimbal tower on the ship to aim its
+-- connector back at the EE; this arm aims its own tool, so the ship side is
+-- just one computer broadcasting a FIXED connector's position and facing
+-- (ik6_track carries dx,dy,dz -- the outward face normal) and the extra
+-- degrees of freedom do all the aligning.
+-- ---------------------------------------------------------------------------
+local FOLLOW_RPM     = 8    -- capped so tracker jumps don't fling the arm/ship
+local FOLLOW_MIN_DUR = 0.1  -- per-update floor; commands must not queue up
+local TRACK_THRESH   = 0.1  -- retarget when the face moved this far (blocks)...
+local TRACK_COS      = math.cos(math.rad(2))  -- ...or its normal turned ~2 deg
+local BIG_MOVE       = 25   -- deg; bigger retargets run as checked staged
+                            -- BLOCKING moves instead of a raw stream step
+local SYNC_EVERY     = 3    -- s; refresh M.cur from real bearings while
+                            -- streaming (noWait never reads done reports)
+local QUIET_SETTLE   = 1.2  -- s without a new command before residuals are
+                            -- re-commanded (freeze mop-up while ship is still)
+
+local function runFollow(id, gap)
+    -- A converged dock puts the arm's connector block center DOCK_SPACING+gap
+    -- from the ship's (centers 2 apart = faces 1 apart, engaged); the arming
+    -- gate must sit outside that or it would never trip.
+    local standoff    = arm.DOCK_SPACING + gap
+    local DOCK_DIST   = standoff + 1    -- arm both connectors inside this
+    local UNDOCK_DIST = standoff + 2.5  -- disarm with hysteresis if pulled apart
+    print(string.format("Following beacon %d (gap %+.1f). Press Enter (anytime) to stop.", id, gap))
+    arm.countdown()
+    arm.syncAngles()
+    local lastP, lastD, lastRoll = nil, nil, 0
+    local docked, armed = false, false
+    local lastSkip, lastSkipMsg = 0, nil
+    local lastJ = nil                      -- last commanded solution
+    local lastCmd, lastSync = 0, os.clock()
+
+    -- Throttled skip print; always prints immediately when the reason changes.
+    local function skip(why)
+        lastP = nil   -- keep retrying even if the beacon holds still
+        if why ~= lastSkipMsg or os.clock() - lastSkip > 1 then
+            lastSkip, lastSkipMsg = os.clock(), why
+            print("  skip: " .. tostring(why))
+            arm.log("FSKIP %s", tostring(why))
+        end
+    end
+
+    -- Execute a dock pose. Small deltas stream noWait (smooth tracking). Big
+    -- deltas are a RECONFIGURATION -- the beacon jumped, turned, or came back
+    -- into reach far from where we left off -- and get a collision-checked,
+    -- staged, BLOCKING transit instead: in-game (2026-07-18) a raw streamed
+    -- jump slewed J1/J2 across 70 deg while the frozen wrist stayed folded.
+    -- Blocking moves also run moveTo's settle, which re-commands any joint
+    -- the kinetic freeze robbed -- streaming can't.
+    local function execDock(j)
+        local maxD = 0
+        for i = 1, 6 do maxD = math.max(maxD, arm.absDelta(arm.cur[i], j[i])) end
+        if maxD <= BIG_MOVE then
+            local dur = math.max(maxD / (FOLLOW_RPM * 6), FOLLOW_MIN_DUR)
+            arm.moveTo(j, {duration = dur, rpm = FOLLOW_RPM, noWait = true})
+        else
+            local c = {arm.cur[1], arm.cur[2], arm.cur[3], arm.cur[4], arm.cur[5], arm.cur[6]}
+            local tip, wc = arm.fk(c)
+            local floor = math.min(tip.y, wc.y, arm.BASE.y) - 1
+            local stagings = {
+                {j},                                    -- direct
+                {{c[1], c[2], c[3], 0, 0, 0}, j},       -- straighten wrist first
+                {{c[1], 0, 0, 0, 0, 0}, j},             -- tuck to vertical first
+            }
+            for _, stages in ipairs(stagings) do
+                local prev, clean = c, true
+                for _, s in ipairs(stages) do
+                    if not arm.slewClean(prev, s, floor) then clean = false break end
+                    prev = s
+                end
+                if clean then
+                    print(string.format("  big retarget (%.0f deg): %s transit", maxD,
+                        #stages > 1 and "staged" or "checked"))
+                    for _, s in ipairs(stages) do
+                        arm.moveTo(s, {rpm = FOLLOW_RPM})
+                    end
+                    return true
+                end
+            end
+            return false, "no collision-safe transit to the new pose"
+        end
+        return true
+    end
+
+    local function follower()
+        while true do
+            -- Once the connectors engage, STOP: any further tracking move
+            -- would drag the now-joined arm+ship. dockMonitor sets `docked`
+            -- and ends the parallel too, but this bails the instant we next
+            -- run, closing the window where a move could slip out mid-engage.
+            if docked then return end
+            local _, msg = rednet.receive("ik6_track", 0.5)
+            if docked then return end
+            local nowc = os.clock()
+
+            -- Periodic truth refresh. Streaming noWait never reads the done
+            -- reports, and this build's bearings freeze mid-move under
+            -- simultaneous load -- so the optimistic M.cur drifts from the
+            -- real arm, gating lies, and (worst) moveTo PRUNES a frozen
+            -- joint out of every later command because its fantasy delta is
+            -- <0.5 (in-game: J3 sat 70 deg off through a whole session).
+            if nowc - lastSync > SYNC_EVERY then
+                arm.syncAngles(0.4)
+                lastSync = os.clock()
+                if lastJ and nowc - lastCmd > QUIET_SETTLE then
+                    local worst = 0
+                    for i = 1, 6 do worst = math.max(worst, arm.absDelta(arm.cur[i], lastJ[i])) end
+                    if worst > 1.5 then
+                        print(string.format("  settling %.0f deg residual", worst))
+                        arm.moveTo(lastJ, {rpm = FOLLOW_RPM})   -- blocking; self-settles
+                        lastCmd = os.clock()
+                    end
+                end
+            end
+
+            if type(msg) == "table" and msg.id == id and msg.x and msg.dx then
+                local dl = math.sqrt(msg.dx^2 + msg.dy^2 + msg.dz^2)
+                if dl > 0.5 then
+                    local d = {x = msg.dx/dl, y = msg.dy/dl, z = msg.dz/dl}
+
+                    -- Connector arming gates on the PHYSICAL tip (the arm's
+                    -- own connector face), not the kinematic standoff tip.
+                    local _, _, _, tip = arm.fkJoints(arm.cur)
+                    local dist = math.sqrt((tip[1]-msg.x)^2 + (tip[2]-msg.y)^2 + (tip[3]-msg.z)^2)
+                    if not armed and dist < DOCK_DIST then
+                        rednet.broadcast({state = "arm"}, arm.P_DOCK)
+                        armed = true
+                        print(string.format("  %.1f blocks: connectors armed", dist))
+                        arm.log("DOCKARM dist=%.2f", dist)
+                    elseif armed and dist > UNDOCK_DIST then
+                        rednet.broadcast({state = "disarm"}, arm.P_DOCK)
+                        armed = false
+                        print(string.format("  %.1f blocks: connectors disarmed", dist))
+                        arm.log("DOCKDISARM dist=%.2f", dist)
+                    end
+
+                    local moved = (not lastP)
+                        or math.abs(msg.x - lastP.x) > TRACK_THRESH
+                        or math.abs(msg.y - lastP.y) > TRACK_THRESH
+                        or math.abs(msg.z - lastP.z) > TRACK_THRESH
+                        or (d.x*lastD.x + d.y*lastD.y + d.z*lastD.z) < TRACK_COS
+                    if moved then
+                        -- second return is the chosen roll, or the error when
+                        -- j is nil; shortBy ~= nil marks a reach-toward pose
+                        -- (target outside the shell, arm pointing at it)
+                        local j, roll, shortBy = arm.dockPose({x = msg.x, y = msg.y, z = msg.z}, d,
+                            {gap = gap, lastRoll = lastRoll, elbow = elbow, reach = true})
+                        if j then
+                            local ok, why = execDock(j)
+                            if ok then
+                                lastP  = {x = msg.x, y = msg.y, z = msg.z}
+                                lastD, lastRoll = d, roll
+                                lastJ, lastCmd = j, os.clock()
+                                lastSkipMsg = nil
+                                if shortBy and shortBy > 0 then
+                                    print(string.format("  reaching: %.1f blocks short (bring the ship closer)", shortBy))
+                                elseif shortBy then
+                                    print(string.format("  ship %.1f blocks too close, arm backed off", -shortBy))
+                                else
+                                    print(string.format("  -> %.1f %.1f %.1f (dist %.1f)", msg.x, msg.y, msg.z, dist))
+                                end
+                            else
+                                skip(why)
+                            end
+                        else
+                            skip(roll)
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local function stopper()
+        read()   -- any line of input ends follow
+    end
+
+    local function dockMonitor()
+        while true do
+            local _, m = rednet.receive(arm.P_DOCKED)
+            if type(m) == "table" and m.docked then
+                docked = true
+                arm.log("DOCKED via=%s name=%s", tostring(m.side or m.joint), tostring(m.name))
+                return
+            end
+        end
+    end
+
+    parallel.waitForAny(follower, stopper, dockMonitor)
+
+    if docked then
+        -- Hold the engaged dock for a beat, then let go. (No tow-home: the
+        -- test ship is hand-held on the physics staff, so towing would fight
+        -- the staff and stall; add it back when a real ship needs relocating.)
+        print("  Docked! Holding 5s before release.")
+        sleep(5)
+        print("  Releasing dock.")
+    end
+    rednet.broadcast({state = "disarm"}, arm.P_DOCK)
+    arm.chime()
+    print(docked and "  Docked, held, released." or "  Stopped following.")
 end
 
 help()
@@ -220,6 +428,13 @@ while true do
             end
         else
             print("Usage: j<1-6> <angle>")
+        end
+    elseif raw:match("^follow") then
+        local id, g = raw:match("^follow%s+(%d+)%s*(%-?[%d%.]*)")
+        if id then
+            runFollow(tonumber(id), tonumber(g) or 0)
+        else
+            print("Usage: follow <beacon_id> [gap]   (gap: blocks along the normal, -=closer)")
         end
     elseif raw:match("^load%s") then
         local rest = raw:match("^load%s+(.+)$")
