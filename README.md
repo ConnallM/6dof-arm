@@ -10,6 +10,24 @@ jukebox dance).
 Joint order, base to tip: **yaw, pitch, pitch, roll, pitch, roll** — a classic
 6R arm. Home pose = every bearing at 0 = arm pointing straight up.
 
+## See it in action
+
+<!-- To embed a video: open this file on github.com, click "Edit", and drag
+     the .mp4/.mov into the editor at the marker below. GitHub uploads it and
+     inserts a URL that renders as an inline player (10 MB limit on free
+     accounts, 100 MB on Pro). A GIF committed to media/ works too:
+     ![axes demo](media/axes.gif) -->
+
+| Demo | What you're watching |
+|---|---|
+| **axes** | The 6DOF showcase: the tool tip is pinned at one point in the air while the arm re-aims the tool through −X, −Y and −Z. Only a wrist with three axes can hold position and change orientation at once. |
+| **square** / **circle** | Cartesian accuracy: a 16×16 outline and a 12-point ring traced over marker blocks, tool held straight down the whole way. |
+| **pickplace** | Two pads, straight-down approaches, synchronized transits. |
+| **follow** | Ship docking: the arm tracks a free-flying airship's docking connector, aims its own connector face-on, and mates with it. |
+| **dance** | Create's mechanical-arm jukebox dance, reimplemented for six joints, with the speaker keeping the beat. |
+
+<!-- VIDEOS GO HERE -->
+
 ## Requirements
 
 Minecraft **1.21.1 / NeoForge** with:
@@ -131,15 +149,57 @@ ship side is just **one computer and one docking connector in any fixed spot**
   connector target, opposite its facing) must land 8–32 blocks from the
   shoulder.
 
-### Demo markers
+### Demo markers (datapack)
 
 The marked demos run at **fixed world coordinates** (the `FIXED` table at the
-top of `demo.lua`) so physical marker blocks line up with what the arm traces.
-`datapack/armpoints` places/clears them: `/reload`, then `/function
-arm:<demo>` and `/function arm:<demo>_clear` (`arm:place`/`arm:clear` for
-test, `arm:clear_all` for everything). **These coordinates are for the
-reference build's world** — after moving/printing the arm, update `FIXED` and
-the datapack functions together.
+top of `demo.lua`), so you can place physical marker blocks and watch the arm
+hit them — the honest way to see its accuracy. `datapack/armpoints` places and
+clears those markers.
+
+**Install:** copy `datapack/armpoints` into `saves/<world>/datapacks/`, then in
+game run `/reload`. Namespace is `arm`, pack format 48 (MC 1.21.1).
+
+| Command | Places |
+|---|---|
+| `/function arm:square` | lime concrete — 16×16 outline, center −301 69 1720 |
+| `/function arm:circle` | light blue concrete — 12 marks, r=8, same center |
+| `/function arm:axes` | yellow concrete — the single pinned tip at −316 74 1715 |
+| `/function arm:pickplace` | orange concrete — the two transfer pads |
+| `/function arm:place` | red concrete — the 8 `test` targets across the envelope |
+| `/function arm:clear_all` | removes every set |
+
+Each set also has its own eraser: `arm:square_clear`, `arm:circle_clear`,
+`arm:axes_clear`, `arm:pickplace_clear`, and `arm:clear` (for `test`). The
+marker sets are positioned not to foul each other's swept paths, so you can
+leave all of them placed at once.
+
+The tool deliberately hovers ~4 blocks off each marker (the standoff between
+the kinematic tool length and the physical one), so it points at blocks
+without knocking them.
+
+> **These coordinates are for the reference build's world.** After printing
+> the arm somewhere else, update `FIXED` in `demo.lua` and the datapack
+> functions together, or the arm will trace empty air.
+
+### Testing checklist
+
+A quick pass that exercises everything, in the order worth trying it:
+
+1. `forward6` → `j1 20`, `j1 0`, … for each joint. Directions and limits.
+2. `ik6` → `fk` (where does it think it is), then a coordinate like
+   `-316 82 1723`, then `home`.
+3. `ik6` → `check` — compares forward kinematics against the end effector's
+   own GPS fix. Agreement within ~2 blocks means the bearings and the
+   physical arm still agree.
+4. `/function arm:place` then `demo` → `test` — the arm visits 8 points
+   spanning its whole envelope, homing between each.
+5. `demo` → `square`, `circle`, `axes`, `pickplace` (place the matching
+   markers first). Add `loop` to any of them to repeat until you press Enter.
+6. `demo` → `stress` — folds to a pose with three joints near their limits.
+7. `demo` → `testall` — the full tour in one pass.
+8. Docking: boot the ship beacon, then `ik6` → `follow <beacon id>`.
+
+If something misbehaves, every computer writes `/log.txt` — see Logging below.
 
 ## Logging
 
@@ -167,8 +227,10 @@ schematics/6dof_arm.nbt      the arm, printable (Create schematic, disassembled)
 src/master/                  master terminal programs + shared arm6.lua library
 src/joint/                   per-joint servo controller
 src/ee/                      end-effector computer
+src/ship/                    docking beacon for a ship (optional)
 datapack/armpoints/          demo marker blocks (world-specific coordinates)
 docs/HARDWARE.md             construction / mod-interaction reference
+media/                       demo videos / GIFs for this README
 ```
 
 ## License
