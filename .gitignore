@@ -3,6 +3,12 @@ arm6_config.lua
 log.txt
 log.old
 paths/
+clutch.cfg*
+traj_dbg.txt
+remote.cmd
+
+# Python
+__pycache__/
 
 # macOS
 .DS_Store
