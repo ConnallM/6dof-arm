@@ -1,0 +1,33 @@
+# Removes marker blocks from the previous layout that the current one doesn't use. Run before clarm:shapes.
+setblock -279 56 1804 air
+setblock -279 56 1805 air
+setblock -279 56 1806 air
+setblock -279 56 1807 air
+setblock -279 56 1808 air
+setblock -279 56 1809 air
+setblock -279 56 1810 air
+setblock -279 56 1811 air
+setblock -278 56 1803 air
+setblock -278 56 1812 air
+setblock -277 56 1802 air
+setblock -277 56 1813 air
+setblock -276 56 1814 air
+setblock -275 56 1815 air
+setblock -274 56 1815 air
+setblock -273 56 1815 air
+setblock -272 56 1815 air
+setblock -271 56 1815 air
+setblock -268 56 1815 air
+setblock -267 56 1801 air
+setblock -267 59 1805 air
+setblock -266 56 1802 air
+setblock -266 56 1813 air
+setblock -264 56 1804 air
+setblock -264 56 1805 air
+setblock -264 56 1806 air
+setblock -264 56 1807 air
+setblock -264 56 1808 air
+setblock -264 56 1809 air
+setblock -264 56 1810 air
+setblock -264 56 1811 air
+tellraw @s {"text":"Clutch arm: previous markers removed","color":"gray"}
