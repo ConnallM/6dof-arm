@@ -1,11 +1,13 @@
 # Minecraft Robotics
 
-Robots built from survival-buildable Minecraft blocks: Create kinetics for
-motion, Create: Aeronautics for jointed physics bodies, and CC:Tweaked
-computers for control, kinematics and planning.
+This is a general repository for **Minecraft robotics projects**: robots
+built from survival-buildable blocks, using Create kinetics for motion,
+Create: Aeronautics for jointed physics bodies, and CC:Tweaked computers for
+control, kinematics and planning. It starts with two robot arms and is meant
+to grow with more projects over time.
 
 Each project lives in its own folder, with its own README, schematic,
-programs and demo datapack.
+programs and demo datapack. Start with the project's README.
 
 | Project | What it is |
 |---|---|
